@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<style>
+html,body{
+margin:0;
+padding:0;
+overflow:hidden;
+background:#111;
+color:#fff;
+font-family:sans-serif;
+}
+
+canvas{
+position:absolute;
+top:0;
+left:0;
+}
+
+/* HUD */
+#ui{
+position:absolute;
+top:0;
+left:0;
+width:100%;
+display:none;
+flex-direction:column;
+gap:6px;
+padding:12px;
+box-sizing:border-box;
+z-index:2;
+}
+
+#topRow{
+display:flex;
+justify-content:space-between;
+font-size:14px;
+}
+
+#combo{
+text-align:center;
+font-size:14px;
+opacity:0.9;
+}
+
+/* BAR */
+#bar{
+height:10px;
+background:#333;
+border-radius:6px;
+overflow:hidden;
+}
+
+#fill{
+height:100%;
+width:100%;
+background:lime;
+}
+
+/* LOBBY + GAME OVER */
+#lobby,#gameOver{
+position:absolute;
+top:0;
+left:0;
+width:100%;
+height:100%;
+display:flex;
+flex-direction:column;
+justify-content:center;
+align-items:center;
+gap:12px;
+background:#111;
+z-index:3;
+text-align:center;
+}
+
+#gameOver{
+background:rgba(0,0,0,0.85);
+visibility:hidden;
+}
+
+/* BUTTON */
+button{
+padding:14px 28px;
+border:none;
+border-radius:12px;
+font-size:18px;
+background:white;
+color:black;
+min-width:200px;
+}
+</style>
+</head>
+
+<body>
+
+<canvas id="c"></canvas>
+
+<!-- HUD -->
+<div id="ui">
+  <div id="topRow">
+    <div id="level"></div>
+    <div id="coins"></div>
+  </div>
+
+  <div id="combo"></div>
+
+  <div id="bar">
+    <div id="fill"></div>
+  </div>
+</div>
+
+<!-- LOBBY -->
+<div id="lobby">
+<h1>Dalgona Master</h1>
+<div id="best"></div>
+<div id="lobbyCoins"></div>
+<div style="opacity:0.7;font-size:14px;">Tap carefully. Don't crack it.</div>
+<button id="play">Play</button>
+</div>
+
+<!-- GAME OVER -->
+<div id="gameOver">
+<h1>Game Over</h1>
+<div id="final"></div>
+<button id="retry">Retry</button>
+<button id="continue">Watch Ad to Continue</button>
+</div>
+
+<script>
+const c=document.getElementById("c"),x=c.getContext("2d");
+let dpr=devicePixelRatio||1;
+
+let W,H,center,radius;
+
+function resize(){
+W=innerWidth;H=innerHeight;
+c.width=W*dpr;c.height=H*dpr;
+c.style.width=W+"px";c.style.height=H+"px";
+x.setTransform(dpr,0,0,dpr,0,0);
+center={x:W/2,y:H/2};
+radius=Math.min(W,H)*0.35;
+}
+resize();onresize=resize;
+
+/* STATE */
+let state="lobby";
+let level=1;
+let coins=+localStorage.coins||0;
+let best=+localStorage.best||1;
+
+let integrity=100;
+let combo=1;
+
+let path=[],carved=[];
+let pieces=[];
+
+let touching=false;
+let pos={x:0,y:0},last={x:0,y:0};
+
+function save(){
+localStorage.coins=coins;
+localStorage.best=best;
+}
+
+/* SHAPE */
+function genShape(){
+let pts=[];
+let n=120;
+for(let i=0;i<n;i++){
+let a=i/n*Math.PI*2;
+pts.push({x:center.x+Math.cos(a)*radius*0.6,y:center.y+Math.sin(a)*radius*0.6});
+}
+return pts.map((p,i)=>({a:p,b:pts[(i+1)%pts.length]}));
+}
+
+/* BREAK */
+function breakCookie(px,py){
+pieces=[];
+for(let i=0;i<30;i++){
+let angle=Math.atan2(center.y-py,center.x-px)+(Math.random()-0.5);
+pieces.push({
+x:center.x,y:center.y,
+vx:Math.cos(angle)*(5+Math.random()*5),
+vy:Math.sin(angle)*(5+Math.random()*5),
+life:1
+});
+}
+}
+
+/* INPUT */
+c.ontouchstart=e=>{
+if(state!=="playing")return;
+touching=true;
+pos.x=e.touches[0].clientX;
+pos.y=e.touches[0].clientY;
+last={...pos};
+};
+
+c.ontouchmove=e=>{
+if(!touching)return;
+pos.x+=(e.touches[0].clientX-pos.x)*0.3;
+pos.y+=(e.touches[0].clientY-pos.y)*0.3;
+};
+
+c.ontouchend=()=>touching=false;
+
+/* DIST */
+function dist(px,py,a,b){
+let dx=b.x-a.x,dy=b.y-a.y;
+let t=((px-a.x)*dx+(py-a.y)*dy)/(dx*dx+dy*dy);
+t=Math.max(0,Math.min(1,t));
+let x=a.x+t*dx,y=a.y+t*dy;
+return Math.hypot(px-x,py-y);
+}
+
+/* GAME */
+function start(){
+state="playing";
+level=1;
+startLevel();
+document.getElementById("lobby").style.display="none";
+document.getElementById("ui").style.display="flex";
+}
+
+function startLevel(){
+integrity=100;
+combo=1;
+path=genShape();
+carved=new Array(path.length).fill(false);
+}
+
+/* UPDATE */
+function update(){
+
+if(state==="playing"&&touching){
+let speed=Math.hypot(pos.x-last.x,pos.y-last.y);
+last={...pos};
+
+let min=999,idx=0;
+path.forEach((s,i)=>{
+let d=dist(pos.x,pos.y,s.a,s.b);
+if(d<min){min=d;idx=i;}
+});
+
+let tol=Math.max(6,18-level*0.2);
+
+if(min<tol){
+carved[idx]=true;
+combo+=0.01;
+}else{
+integrity-=min*speed*0.02;
+combo=1;
+}
+
+if(integrity<=0){
+state="break";
+breakCookie(pos.x,pos.y);
+}
+}
+
+if(state==="break"){
+pieces.forEach(p=>{
+p.x+=p.vx;
+p.y+=p.vy;
+p.vy+=0.3;
+p.life-=0.02;
+});
+
+if(pieces.every(p=>p.life<=0)){
+state="gameover";
+document.getElementById("gameOver").style.visibility="visible";
+document.getElementById("final").innerText="Level "+level+" | Coins "+coins;
+document.getElementById("ui").style.display="none";
+}
+}
+
+if(state==="playing"){
+let prog=carved.filter(v=>v).length/carved.length;
+if(prog>=1){
+coins+=Math.floor(level*10*combo);
+level++;
+best=Math.max(best,level);
+save();
+startLevel();
+}
+}
+}
+
+/* DRAW */
+function draw(){
+x.fillStyle="#111";
+x.fillRect(0,0,W,H);
+
+if(state==="playing"){
+x.beginPath();
+x.arc(center.x,center.y,radius,0,Math.PI*2);
+x.fillStyle="#c68642";
+x.fill();
+
+path.forEach((s,i)=>{
+x.strokeStyle=carved[i]?"#fff":"#5a3a1a";
+x.beginPath();
+x.moveTo(s.a.x,s.a.y);
+x.lineTo(s.b.x,s.b.y);
+x.stroke();
+});
+}
+
+if(state==="break"){
+pieces.forEach(p=>{
+x.globalAlpha=p.life;
+x.beginPath();
+x.arc(p.x,p.y,10,0,Math.PI*2);
+x.fill();
+});
+x.globalAlpha=1;
+}
+
+/* UI */
+document.getElementById("level").innerText="Level "+level;
+document.getElementById("coins").innerText="Coins "+coins;
+document.getElementById("combo").innerText="Combo x"+combo.toFixed(1);
+document.getElementById("fill").style.width=integrity+"%";
+
+document.getElementById("best").innerText="Best "+best;
+document.getElementById("lobbyCoins").innerText="Coins "+coins;
+}
+
+/* LOOP */
+function loop(){
+update();
+draw();
+requestAnimationFrame(loop);
+}
+loop();
+
+/* BUTTONS */
+document.getElementById("play").onclick=start;
+
+document.getElementById("retry").onclick=()=>{
+state="playing";
+document.getElementById("gameOver").style.visibility="hidden";
+start();
+};
+
+document.getElementById("continue").onclick=()=>{
+state="playing";
+integrity=40;
+document.getElementById("gameOver").style.visibility="hidden";
+document.getElementById("ui").style.display="flex";
+};
+</script>
+</body>
+</html>
